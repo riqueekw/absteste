@@ -214,13 +214,13 @@ for idx, f in enumerate(files):
     jobs.append((f,qty))
 
 @st.cache_data(show_spinner=False, max_entries=4)
-def calculate(inputs, scale, layer_names, width, height, border, spacing, grid, rotations):
+def calculate(inputs, scale, layer_names, width, height, border, spacing, grid, rotations, time_limit):
     parts = [(name,read_part(data,scale,layer_names),qty) for name,data,qty in inputs]
     ordered = sorted(parts,key=lambda p:p[1].area,reverse=True)
-    return arrange(ordered,width,height,border,spacing,grid,rotations,monotonic()+30)
+    return arrange(ordered,width,height,border,spacing,grid,rotations,monotonic()+time_limit)
 
 geometry_key = (tuple((f.name,hashlib.sha256(f.getbuffer()).hexdigest(),qty) for f,qty in jobs),
-                unit,layers,w,h,margin,gap,step,tuple(angles),fill)
+                unit,layers,w,h,margin,gap,step,tuple(angles),fill,time_limit)
 if st.button("Gerar nesting", type="primary", disabled=not files):
     if not jobs or not angles or 2*margin >= min(w,h) or (fill and len(jobs)!=1):
         st.error("Confira arquivos, rotações e margem. O preenchimento automático usa um único DXF.")
@@ -229,7 +229,7 @@ if st.button("Gerar nesting", type="primary", disabled=not files):
         inputs = [(f.name,f.getvalue(),qty or float("inf")) for f,qty in jobs]
         with st.spinner("Buscando encaixes…"):
             placed, timed = calculate(inputs, {"mm":1,"cm":10,"polegadas":25.4}[unit],
-                tuple(s.strip() for s in layers.split(",") if s.strip()), w,h,margin,gap,step,angles)
+                tuple(s.strip() for s in layers.split(",") if s.strip()), w,h,margin,gap,step,angles,time_limit)
     except Exception as exc:
         st.error(f"Não foi possível calcular o nesting. {exc}")
         st.stop()
@@ -237,7 +237,7 @@ if st.button("Gerar nesting", type="primary", disabled=not files):
 if st.session_state.get("laser_result",(None,))[0] == geometry_key:
     _,placed,timed = st.session_state["laser_result"]
     if timed:
-        st.warning("Busca limitada a 30 s. O resultado é parcial.")
+        st.warning("Busca interrompida ao atingir o limite selecionado. O resultado é parcial.")
     st.caption("Melhor ocupação encontrada nesta busca em grade. Um passo menor permite outras posições.")
     counts = defaultdict(int)
     for name,shape in placed:
