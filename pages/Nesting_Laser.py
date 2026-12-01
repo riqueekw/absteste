@@ -198,7 +198,7 @@ else:
 st.subheader("Peças e chapa")
 files = st.file_uploader("Adicionar DXFs · um modelo por arquivo", type="dxf", accept_multiple_files=True)
 a,b,c = st.columns(3)
-extra = c.number_input("Tempo adicional por chapa (s)", min_value=0.0)
+extra = c.number_input("Tempo adicional por chapa (s)", min_value=0.0)\ntime_limit = st.slider("Tempo máximo de busca (s)", 30, 300, 120, step=30, help="Mais tempo permite testar mais posições. O resultado pode melhorar, mas não garante o encaixe ótimo.")
 w = a.number_input("Largura da chapa (mm)", min_value=1., value=3000.)
 h = b.number_input("Altura da chapa (mm)", min_value=1., value=1500.)
 margin = c.number_input("Margem por borda (mm)", min_value=0., value=5.)
