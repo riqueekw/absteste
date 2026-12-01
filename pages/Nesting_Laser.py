@@ -4,15 +4,19 @@ from math import floor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
-from zipfile import ZipFile, BadZipFile
+
 
 import ezdxf
 from ezdxf.path import make_path
-import matplotlib.pyplot as plt
+import hashlib
+import json
+import math
+import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 from shapely import affinity
 from shapely.geometry import LineString, Polygon
-from shapely.ops import polygonize_full, unary_union
+from shapely.ops import polygonize_full
 
 
 def read_part(data, scale, layers):
@@ -88,25 +92,114 @@ def arrange(parts, width, height, margin, gap, step, angles, deadline):
     return placed, False
 
 
-st.title("Nesting de corte laser")
-files = st.file_uploader("DXFs planos · um modelo por arquivo", type="dxf", accept_multiple_files=True)
-profiles = st.file_uploader("ZIP de camadas da máquina (opcional)", type="zip")
-profile = "Manual"
-if profiles:
-    try:
-        with ZipFile(profiles) as archive:
-            names = sorted(n for n in archive.namelist() if n.lower().endswith(".fsm"))
-        if names:
-            profile = st.selectbox("Perfil FSM", names)
-        else:
-            st.warning("Nenhum FSM encontrado no ZIP.")
-    except BadZipFile:
-        st.error("ZIP inválido.")
-st.caption("Informe os valores do perfil no CypCut. A velocidade e o tempo de perfuração são usados apenas na estimativa.")
+PROFILES = [
+    ('12 kW', 'Aço carbono', 1.2, 'Ar', '1.5 ou 2.0 S', 'CC-1,20mm-1.5 ou 2.0 S-Air'),
+    ('12 kW', 'Aço carbono', 1.5, 'Ar', '2.0S', 'CC-1,5mm-2.0S-Air'),
+    ('12 kW', 'Aço carbono', 12.0, 'Oxigênio', '1.2E', 'CC-12mm-1.2E-O2'),
+    ('12 kW', 'Aço carbono', 17.0, 'Oxigênio', '1.4E', 'CC-17mm-1.4E-O2'),
+    ('12 kW', 'Aço carbono', 1.0, 'Ar', '1.5S', 'CC-1mm-1.5S-Air'),
+    ('12 kW', 'Aço carbono', 2.5, 'Ar', '2.0S', 'CC-2,5mm-2.0S-Air'),
+    ('12 kW', 'Aço carbono', 2.0, 'Ar', '2.0S', 'CC-2mm-2.0S-Air'),
+    ('12 kW', 'Aço carbono', 3.75, 'Ar', '2,5S', 'CC-3,75mm-2,5S-AR'),
+    ('12 kW', 'Aço carbono', 30.0, 'Oxigênio', '1.7SP', 'CC-30mm-1.7SP-O2'),
+    ('12 kW', 'Aço carbono', 3.0, 'Ar', '2.0S', 'CC-3mm-2.0S-Air'),
+    ('12 kW', 'Aço carbono', 4.25, 'Oxigênio', '1.2E', 'CC-4,25mm-1.2E-O2'),
+    ('12 kW', 'Aço carbono', 4.75, 'Oxigênio', '1.2E', 'CC-4,75mm-1.2E-O2'),
+    ('12 kW', 'Aço carbono', 4.75, 'Ar', '3.0S', 'CC-4,75mm-3.0S-AIR'),
+    ('12 kW', 'Aço carbono', 4.0, 'Ar', '2.5S', 'CC-4mm-2.5S-Air'),
+    ('12 kW', 'Aço carbono', 5.0, 'Ar', '2.5S', 'CC-5mm-2.5S-Air'),
+    ('12 kW', 'Aço carbono', 6.0, 'Oxigênio', '1.2E', 'CC-6mm-1.2E-O2'),
+    ('12 kW', 'Aço carbono', 6.0, 'Ar', '3.0S', 'CC-6mm-3.0S-Air'),
+    ('12 kW', 'Aço carbono', 8.0, 'Oxigênio', '1.2E', 'CC-8mm-1.2E-O2'),
+    ('12 kW', 'Aço carbono', 8.0, 'Ar', '3.0S', 'CC-8mm-3.0S-Air'),
+    ('12 kW', 'Galvanizado', 2.0, 'Ar', '2.0S', 'GALVANIZADO-2mm-2.0S-Air'),
+    ('3 kW', 'Galvanizado', 1.0, '', 'S2.0', '1,00mm GALVANIZADO S2.0'),
+    ('3 kW', 'Aço carbono', 3.0, 'Nitrogênio', 'S2.0', 'aco carbono 3mm nitrogenio-bico-S2.0'),
+    ('3 kW', 'Aço carbono', 1.2, '', 'S2.0', 'aco corbono 1,20MM BICO S2.0'),
+    ('3 kW', 'Aço carbono', 1.5, '', 'S2.0', 'aco corbono 1,50MM BICO S2.0'),
+    ('3 kW', 'Aço carbono', 1.9, '', 'S2.0', 'aco corbono 1,90MM BICO S2.0'),
+    ('3 kW', 'Aço carbono', 2.25, '', 'S2.0', 'aco corbono 2,25mm S2.0'),
+    ('3 kW', 'Aço carbono', 2.5, '', 'S2.0', 'aco corbono 2,50mm S2.0'),
+    ('3 kW', 'Aço carbono', 2.0, '', 'S2.0', 'aco corbono 2mm S2.0'),
+    ('3 kW', 'Aço carbono', 12.7, '', '', 'Carbono 12.7mm'),
+    ('3 kW', 'Aço carbono', 3.75, '', '', 'carbono 3,75mm'),
+    ('3 kW', 'Aço carbono', 3.0, 'Oxigênio', 'D1.2', 'carbono 3mm oxigenio bicoD1.2'),
+    ('3 kW', 'Aço carbono', 5.0, '', '', 'Carbono 5.0mm'),
+    ('3 kW', 'Aço carbono', 6.35, '', '', 'Carbono 6.35mm'),
+    ('3 kW', 'Aço carbono', 8.0, '', '', 'Carbono 8.0mm'),
+    ('3 kW', 'Aço carbono', 9.5, '', '', 'Carbono 9.5mm'),
+    ('3 kW', 'Aço carbono', 1.0, '', 'S2.0', 'Carbono1,0mm-bico-S2.0'),
+    ('3 kW', 'Galvanizado', 1.25, '', 'S2.0', 'galvanizado 1,25mm bBICOS2.0'),
+    ('3 kW', 'Galvanizado', 1.5, '', 'S2.0', 'galvanizado 1,50mm bBICOS2.0'),
+    ('3 kW', 'Galvanizado', 2.0, '', 'S2.0', 'galvanizado 2mm BICO S2.0'),
+]
+st.set_page_config(page_title="Nesting laser", layout="wide")
+st.title("Nesting laser")
+st.subheader("Perfil de corte")
 a,b,c = st.columns(3)
-speed = a.number_input("Velocidade de corte (m/min)", min_value=0.0, key="v"+profile)
-pierce = b.number_input("Perfuração por contorno (s)", min_value=0.0, value=None, key="p"+profile)
-extra = c.number_input("Deslocamentos e outros tempos por chapa (s)", min_value=0.0)
+machine = a.radio("Laser", ["3 kW","12 kW"], horizontal=True)
+rows = [r for r in PROFILES if r[0] == machine]
+material = b.selectbox("Material", sorted({r[1] for r in rows}))
+rows = [r for r in rows if r[1] == material]
+thickness = c.selectbox("Espessura", sorted({r[2] for r in rows}),
+                        format_func=lambda x: f"{x:g} mm".replace(".", ","))
+variants = [r for r in rows if r[2] == thickness]
+profile = variants[0] if len(variants)==1 else st.radio(
+    "Variante de corte", variants, format_func=lambda r: f"{r[3]} · {r[4]}".strip(" ·"), horizontal=True)
+profile_id = machine + "/" + profile[5]
+st.caption(" · ".join(filter(None,[profile[5]+".fsm",profile[3],"Bico "+profile[4] if profile[4] else ""])))
+
+catalog = st.session_state.setdefault("laser_profiles", {})
+remember = components.declare_component("laser_profiles_local",path=str(Path(__file__).resolve().parents[1]/"laser_storage"))
+remembered = remember(entries=dict(catalog), default=None, key="laser_catalog_browser")
+if isinstance(remembered,dict):
+    for name, values in remembered.items():
+        if (isinstance(values,list) and len(values)==2 and
+            all(type(v) in (float,int) and math.isfinite(v) for v in values) and values[0]>0 and values[1]>=0):
+            catalog.setdefault(name,values)
+if remembered == "blocked":
+    st.caption("O navegador bloqueou o armazenamento local. Exporte o cadastro para guardá-lo.")
+with st.expander("Biblioteca de tempos do CypCut"):
+    st.caption("Os valores ficam salvos neste navegador. Use o JSON para transferir o cadastro a outro computador.")
+    imported = st.file_uploader("Importar cadastro JSON",type="json")
+    if imported and st.button("Aplicar cadastro"):
+        try:
+            data = json.loads(imported.getvalue())
+            known = {r[0]+"/"+r[5] for r in PROFILES}
+            if not isinstance(data,dict) or any(
+                k not in known or not isinstance(v,list) or len(v)!=2 or
+                any(type(x) not in (int,float) or not math.isfinite(x) for x in v) or
+                v[0]<=0 or v[1]<0 for k,v in data.items()):
+                raise ValueError
+            catalog.update(data)
+            for k in data:
+                for prefix in ("speed_", "pierce_"):
+                    st.session_state.pop(prefix+k,None)
+            st.rerun()
+        except (TypeError, ValueError, OverflowError):
+            st.error("Cadastro inválido. Use um JSON exportado nesta tela.")
+    saved = catalog.get(profile_id,[None,None])
+    a,b = st.columns(2)
+    if saved[0] is not None:
+        for prefix,val in zip(("speed_","pierce_"),saved):
+            if st.session_state.get(prefix+profile_id) is None:
+                st.session_state[prefix+profile_id] = float(val)
+    new_speed = a.number_input("Velocidade (m/min)", min_value=0., value=None, key="speed_"+profile_id)
+    new_pierce = b.number_input("Perfuração por contorno (s)", min_value=0., value=None, key="pierce_"+profile_id)
+    if st.button("Guardar valores deste perfil", disabled=not new_speed or new_pierce is None):
+        catalog[profile_id] = [new_speed,new_pierce]
+        st.rerun()
+    st.download_button("Exportar cadastro para a próxima sessão", json.dumps(catalog,ensure_ascii=False),
+                       "tempos-laser.json", "application/json")
+speed,pierce = catalog.get(profile_id,[None,None])
+if speed:
+    st.success(f"{speed:g} m/min · {pierce:g} s por perfuração")
+else:
+    st.info("Tempo pendente. Cadastre os valores do CypCut na biblioteca de tempos para esta espessura.")
+st.subheader("Peças e chapa")
+files = st.file_uploader("Adicionar DXFs · um modelo por arquivo", type="dxf", accept_multiple_files=True)
+a,b,c = st.columns(3)
+extra = c.number_input("Tempo adicional por chapa (s)", min_value=0.0)
 w = a.number_input("Largura da chapa (mm)", min_value=1., value=3000.)
 h = b.number_input("Altura da chapa (mm)", min_value=1., value=1500.)
 margin = c.number_input("Margem por borda (mm)", min_value=0., value=5.)
@@ -127,7 +220,9 @@ def calculate(inputs, scale, layer_names, width, height, border, spacing, grid, 
     ordered = sorted(parts,key=lambda p:p[1].area,reverse=True)
     return arrange(ordered,width,height,border,spacing,grid,rotations,monotonic()+30)
 
-if st.button("Gerar nesting", type="primary"):
+geometry_key = (tuple((f.name,hashlib.sha256(f.getbuffer()).hexdigest(),qty) for f,qty in jobs),
+                unit,layers,w,h,margin,gap,step,tuple(angles),fill)
+if st.button("Gerar nesting", type="primary", disabled=not files):
     if not jobs or not angles or 2*margin >= min(w,h) or (fill and len(jobs)!=1):
         st.error("Confira arquivos, rotações e margem. O preenchimento automático usa um único DXF.")
         st.stop()
@@ -139,6 +234,9 @@ if st.button("Gerar nesting", type="primary"):
     except Exception as exc:
         st.error(f"Não foi possível calcular o nesting. {exc}")
         st.stop()
+    st.session_state["laser_result"] = (geometry_key, placed, timed)
+if st.session_state.get("laser_result",(None,))[0] == geometry_key:
+    _,placed,timed = st.session_state["laser_result"]
     if timed:
         st.warning("Busca limitada a 30 s. O resultado é parcial.")
     st.caption("Melhor ocupação encontrada nesta busca em grade. Um passo menor permite outras posições.")
@@ -156,19 +254,29 @@ if st.button("Gerar nesting", type="primary"):
     if speed and pierce is not None:
         c.metric("Tempo estimado",f"{length/speed+(starts*pierce+extra)/60:.2f} min")
     st.caption(f"{length:.3f} m de corte · {starts} perfurações · curvas aproximadas em segmentos de reta.")
-    fig,ax = plt.subplots()
-    ax.set(xlim=(0,w),ylim=(0,h),aspect="equal",xlabel="mm",ylabel="mm")
+    st.subheader("Mapa da chapa")
+    records = []
     doc = ezdxf.new()
     doc.units = 4
     doc.layers.new("CORTE")
-    for name,p in placed:
-        ax.fill(*p.exterior.xy,color="#117c72")
-        for ring in p.interiors:
-            ax.fill(*ring.xy,color="white")
-        for ring in [p.exterior,*p.interiors]:
-            doc.modelspace().add_lwpolyline(list(ring.coords)[:-1],close=True,dxfattribs={"layer":"CORTE"})
-    st.pyplot(fig)
-    plt.close(fig)
+    for piece,(name,p) in enumerate(placed,1):
+        for idx,ring in enumerate([p.exterior,*p.interiors]):
+            coords = list(ring.coords)
+            doc.modelspace().add_lwpolyline(coords[:-1],close=True,dxfattribs={"layer":"CORTE"})
+            records.extend((x,y,name,piece,f"{piece}/{idx}",order)
+                           for order,(x,y) in enumerate(coords))
+    frame = pd.DataFrame(records,columns=["X","Y","Modelo","Peça","Contorno","Ordem"])
+    st.vega_lite_chart(frame, {
+        "height": max(220,min(550,round(800*h/w))),
+        "params":[{"name":"zoom","select":"interval","bind":"scales"}],
+        "mark":{"type":"line","clip":True},
+        "encoding":{"x":{"field":"X","type":"quantitative","scale":{"domain":[0,w]},"title":"X (mm)"},
+                    "y":{"field":"Y","type":"quantitative","scale":{"domain":[0,h]},"title":"Y (mm)"},
+                    "order":{"field":"Ordem","type":"quantitative"},
+                    "detail":{"field":"Contorno","type":"nominal"},
+                    "color":{"field":"Modelo","type":"nominal"},
+                    "tooltip":[{"field":"Modelo"},{"field":"Peça","type":"ordinal"}]}
+    },use_container_width=True)
     out = StringIO()
     doc.write(out)
     st.download_button("Baixar layout DXF (mm)",out.getvalue().encode(doc.output_encoding,errors="dxfreplace"),"nesting.dxf")
