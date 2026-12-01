@@ -13,7 +13,7 @@ import json
 import math
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
+from laser_browser import read_browser_profiles
 from shapely import affinity
 from shapely.geometry import LineString, Polygon
 from shapely.ops import polygonize_full
@@ -150,15 +150,14 @@ profile_id = machine + "/" + profile[5]
 st.caption(" · ".join(filter(None,[profile[5]+".fsm",profile[3],"Bico "+profile[4] if profile[4] else ""])))
 
 catalog = st.session_state.setdefault("laser_profiles", {})
-remember = components.declare_component("laser_profiles_local",path=str(Path(__file__).resolve().parents[1]/"laser_storage"))
-remembered = remember(entries=dict(catalog), default=None, key="laser_catalog_browser")
+remembered = read_browser_profiles(dict(catalog))
 if isinstance(remembered,dict):
     for name, values in remembered.items():
         if (isinstance(values,list) and len(values)==2 and
             all(type(v) in (float,int) and math.isfinite(v) for v in values) and values[0]>0 and values[1]>=0):
             catalog.setdefault(name,values)
 if remembered == "blocked":
-    st.caption("O navegador bloqueou o armazenamento local. Exporte o cadastro para guardá-lo.")
+    st.caption("Armazenamento local indisponível. Os tempos continuam disponíveis nesta sessão. Exporte o JSON para guardá-los.")
 with st.expander("Biblioteca de tempos do CypCut"):
     st.caption("Os valores ficam salvos neste navegador. Use o JSON para transferir o cadastro a outro computador.")
     imported = st.file_uploader("Importar cadastro JSON",type="json")
