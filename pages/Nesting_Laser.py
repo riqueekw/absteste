@@ -92,6 +92,114 @@ def arrange(parts, width, height, margin, gap, step, angles, deadline):
     return placed, False
 
 
+def search_layout(parts, width, height, margin, gap, step, angles, seconds):
+    """Compare repeated row patterns and grid searches within one time budget."""
+    start = monotonic()
+    deadline = start + seconds
+    best = []
+    best_score = (0, 0)
+    def keep(items):
+        nonlocal best, best_score
+        score = (sum(p.area for _, p in items), len(items))
+        if score > best_score:
+            best, best_score = list(items), score
+
+    # For a single model, horizontal rows may alternate orientations and offset.
+    # Find pitches by testing the actual polygons, including all nearby copies.
+    if len(parts) == 1:
+        name, part, quantity = parts[0]
+        variants = []
+        for angle in angles:
+            shape = affinity.rotate(part, angle, origin=(0, 0))
+            x,y,u,v = shape.bounds
+            shape = affinity.translate(shape,-x,-y)
+            if not any(shape.equals_exact(other,1e-7) for other in variants):
+                variants.append(shape)
+        pattern_end = start + seconds * .5
+        def clear(candidate, others):
+            return all(candidate.distance(other) >= gap and
+                       (gap > 0 or not candidate.relate_pattern(other,"T********")) for other in others)
+        def settle(shape, others, axis, maximum):
+            # Keep a verified feasible upper bound throughout the bisection.
+            lo, hi = 0., maximum
+            def shifted(d):
+                return affinity.translate(shape, d if axis==0 else 0, d if axis==1 else 0)
+            if not clear(shifted(hi), others):
+                hi += 1e-7
+            if clear(shape, others):
+                return 0.
+            for _ in range(20):
+                mid = (lo+hi)/2
+                if clear(shifted(mid), others):
+                    hi = mid
+                else:
+                    lo = mid
+            return hi
+        usable_w,usable_h = width-2*margin,height-2*margin
+        for first in variants:
+            for second in [first]+[p for p in variants if p is not first]:
+                if monotonic() >= pattern_end:
+                    break
+                b = settle(second,[first],0,first.bounds[2]+gap)
+                neighbor = affinity.translate(second,b,0)
+                pitch = settle(first,[first,neighbor],0,max(first.bounds[2],neighbor.bounds[2])+gap)
+                # Repeating a pair must also clear its second member and older pairs.
+                pitch = max(pitch,first.bounds[2]+gap,second.bounds[2]+gap,
+                            neighbor.bounds[2]+gap-b, b+1e-7)
+                while monotonic()<pattern_end:
+                    pair = [first,neighbor]
+                    span = max(p.bounds[2] for p in pair)
+                    older = [affinity.translate(p,-i*pitch,0) for i in range(1,2+int((span+gap)/pitch)) for p in pair]
+                    if all(clear(p,older) for p in pair):
+                        break
+                    pitch += max(step,span*.02)
+                if monotonic()>=pattern_end:
+                    break
+                for offset in (0.,pitch/4,pitch/2):
+                    if monotonic()>=pattern_end:
+                        break
+                    row_h = max(first.bounds[3],second.bounds[3])
+                    nearby = [affinity.translate(p,i*pitch,0) for i in range(-3,4) for p in pair]
+                    dy = max(settle(affinity.translate(p,offset,0),nearby,1,row_h+gap) for p in pair)
+                    # Adjacent rows alternate offset; verify both directions.
+                    dy = max(dy, *(settle(affinity.translate(p,-offset,0),nearby,1,row_h+gap) for p in pair),
+                             (row_h+gap)/2)
+                    # Larger of two feasible shifts may collide again for concave parts.
+                    if not all(clear(affinity.translate(p,dx,dy),nearby) for dx in (offset,-offset) for p in pair):
+                        dy = row_h+gap
+                    layout = []
+                    for row in range(1+floor(usable_h/dy)):
+                        y = row*dy
+                        # Include the last piece of a pair straddling the left edge.
+                        for col in range(-1,1+floor(usable_w/pitch)):
+                            if monotonic()>=pattern_end or len(layout)>=quantity:
+                                break
+                            x = col*pitch + (offset if row%2 else 0)
+                            for shape in pair:
+                                l,_,r,t = shape.bounds
+                                if len(layout)<quantity and x+l>=-1e-9 and x+r<=usable_w+1e-9 and y+t<=usable_h+1e-9:
+                                    layout.append((name,affinity.translate(shape,margin+x,margin+y)))
+                        if monotonic()>=pattern_end or len(layout)>=quantity:
+                            break
+                    keep(layout)
+                    if len(best)>=quantity:
+                        return best,False
+    # Try several model orders and orientation priorities, retaining the best sheet.
+    trials = [(parts,angles),(parts,list(reversed(angles))),
+              (sorted(parts,key=lambda item:item[1].length,reverse=True),angles),
+              (list(reversed(parts)),list(reversed(angles)))]
+    for index,(order,rotations) in enumerate(trials):
+        now = monotonic()
+        if now >= deadline:
+            break
+        stop = deadline if index==len(trials)-1 else now+(deadline-now)/(2 if index==0 else len(trials)-index)
+        result,timed = arrange(order,width,height,margin,gap,step,rotations,stop)
+        keep(result)
+        if len(best)==sum(q for _,_,q in parts):
+            return best,False
+    return best,monotonic()>=deadline
+
+
 PROFILES = [
     ('12 kW', 'Aço carbono', 1.2, 'Ar', '1.5 ou 2.0 S', 'CC-1,20mm-1.5 ou 2.0 S-Air'),
     ('12 kW', 'Aço carbono', 1.5, 'Ar', '2.0S', 'CC-1,5mm-2.0S-Air'),
@@ -218,7 +326,7 @@ for idx, f in enumerate(files):
 def calculate(inputs, scale, layer_names, width, height, border, spacing, grid, rotations, time_limit):
     parts = [(name,read_part(data,scale,layer_names),qty) for name,data,qty in inputs]
     ordered = sorted(parts,key=lambda p:p[1].area,reverse=True)
-    return arrange(ordered,width,height,border,spacing,grid,rotations,monotonic()+time_limit)
+    return search_layout(ordered,width,height,border,spacing,grid,rotations,time_limit)
 
 geometry_key = (tuple((f.name,hashlib.sha256(f.getbuffer()).hexdigest(),qty) for f,qty in jobs),
                 unit,layers,w,h,margin,gap,step,tuple(angles),fill,time_limit)
@@ -239,7 +347,7 @@ if st.session_state.get("laser_result",(None,))[0] == geometry_key:
     _,placed,timed = st.session_state["laser_result"]
     if timed:
         st.warning("Busca interrompida ao atingir o limite selecionado. O resultado é parcial.")
-    st.caption("Melhor ocupação encontrada nesta busca em grade. Um passo menor permite outras posições.")
+    st.caption("Melhor aproveitamento encontrado entre os arranjos avaliados.")
     counts = defaultdict(int)
     for name,shape in placed:
         counts[name]+=1
