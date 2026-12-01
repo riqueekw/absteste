@@ -1,0 +1,25 @@
+<!doctype html><html lang="pt-BR"><meta charset="utf-8"><body><script>
+const send = (type, data = {}) => parent.postMessage({isStreamlitMessage:true,type,...data},"*");
+const key = "absteste.laser.profiles.v1";
+let previous;
+addEventListener("message", event => {
+  if (event.source !== parent || event.data.type !== "streamlit:render") return;
+  try {
+    const stored = JSON.parse(localStorage.getItem(key) || "{}");
+    const merged = {...stored,...event.data.args.entries};
+    const encoded = JSON.stringify(merged);
+    if (encoded !== previous) {
+      localStorage.setItem(key, encoded);
+      previous = encoded;
+      send("streamlit:setComponentValue",{value:merged,dataType:"json"});
+    }
+  } catch {
+    if (previous !== "blocked") {
+      previous = "blocked";
+      send("streamlit:setComponentValue",{value:"blocked",dataType:"json"});
+    }
+  }
+  send("streamlit:setFrameHeight",{height:0});
+});
+send("streamlit:componentReady",{apiVersion:1});
+</script></body></html>
